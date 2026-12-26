@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Voice loop",
+    "description": "Quasi-full-duplex voice conversation: auto-read new assistant replies, silence-detected auto-send of speech, and barge-in interruption while it speaks. Uses the enabled Read aloud and Voice input plugins and bills per character / audio hour. Headphones or echo cancellation are recommended."
+  }
+}
