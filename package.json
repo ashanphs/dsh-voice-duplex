@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "准全双工语音对话循环：自动朗读新回复、静音判停自动发送、可插话打断，并实时显示语音用量。",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ashanphs/dsh-voice-duplex.git"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",
