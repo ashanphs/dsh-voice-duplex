@@ -3,7 +3,7 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const { useEffect, useCallback, useSyncExternalStore } = React;
+    const { useEffect, useCallback, useSyncExternalStore, useState } = React;
 
     const NS = 'voice-loop';
     const SILENCE_MS = 800;
@@ -31,6 +31,29 @@ window.__ModuleLoader__.load({
       'bargeOn': '插话打断：开',
       'bargeOff': '插话打断：关',
       'stopSpeak': '停止朗读',
+      'read': '朗读',
+      'settings': '设置',
+      'settingsTitle': '语音对话设置',
+      'close': '关闭',
+      'apiSection': '更换 API 接口',
+      'apiAsr': '语音识别接口',
+      'apiTts': '语音合成接口',
+      'apiTtsOnly': 'DeepSeek 云端合成（官方）',
+      'apiExternal': '外部 API 接口',
+      'extUrl': '接口地址',
+      'extKey': 'API Key',
+      'extModel': '模型',
+      'extVoice': '音色',
+      'extAsrHint': 'OpenAI 兼容：POST {url}/audio/transcriptions（multipart：file、model），返回 JSON {text}。',
+      'extTtsHint': 'OpenAI 兼容：POST {url}/audio/speech（JSON：model、input、voice、response_format=wav），返回 WAV 音频。',
+      'extNote': '外部 API 设置保存在本机浏览器，仅本插件使用；外部服务需允许跨域（CORS）访问。',
+      'apiCloud': '云端',
+      'apiLocal': '本地',
+      'apiLoading': '正在读取接口…',
+      'apiEmpty': '没有可用的语音识别接口',
+      'apiFailed': '读取接口失败：{reason}',
+      'apiSwitchFailed': '切换接口失败：{reason}',
+      'apiHint': '切换后，语音识别会使用所选接口；本地识别需先在「语音输入」插件里下载模型。',
       'readLast': '朗读上一条',
       'noPrevMsg': '当前会话还没有可朗读的回复',
       'selfTest': '自检',
@@ -63,6 +86,29 @@ window.__ModuleLoader__.load({
       'bargeOn': 'Barge-in: on',
       'bargeOff': 'Barge-in: off',
       'stopSpeak': 'Stop speaking',
+      'read': 'Read aloud',
+      'settings': 'Settings',
+      'settingsTitle': 'Voice loop settings',
+      'close': 'Close',
+      'apiSection': 'Change API interface',
+      'apiAsr': 'Speech recognition interface',
+      'apiTts': 'Speech synthesis interface',
+      'apiTtsOnly': 'DeepSeek cloud synthesis (official)',
+      'apiExternal': 'External API',
+      'extUrl': 'Endpoint URL',
+      'extKey': 'API key',
+      'extModel': 'Model',
+      'extVoice': 'Voice',
+      'extAsrHint': 'OpenAI-compatible: POST {url}/audio/transcriptions (multipart: file, model), returns JSON {text}.',
+      'extTtsHint': 'OpenAI-compatible: POST {url}/audio/speech (JSON: model, input, voice, response_format=wav), returns WAV audio.',
+      'extNote': 'External API settings are stored in this browser only and used by this plugin; the external service must allow CORS.',
+      'apiCloud': 'cloud',
+      'apiLocal': 'local',
+      'apiLoading': 'Loading interfaces…',
+      'apiEmpty': 'No speech recognition interface available',
+      'apiFailed': 'Could not load interfaces: {reason}',
+      'apiSwitchFailed': 'Could not switch interface: {reason}',
+      'apiHint': 'Speech recognition uses the selected interface. Local recognition needs its model downloaded in the Voice input plugin first.',
       'readLast': 'Read last reply',
       'noPrevMsg': 'No assistant reply to read in this session yet',
       'selfTest': 'Self-test',
@@ -84,6 +130,73 @@ window.__ModuleLoader__.load({
       if (!err) return 'unknown error';
       if (err.message) return String(err.message).slice(0, 160);
       return String(err).slice(0, 160);
+    }
+
+    // ---- External (OpenAI-compatible) API settings: persisted in this browser's localStorage ----
+    const EXT_KEY = 'dsh.voice-loop.external-api.v1';
+    function defaultExternal() {
+      return {
+        asrMode: 'host', ttsMode: 'host',
+        asr: { url: '', key: '', model: '' },
+        tts: { url: '', key: '', model: '', voice: '' },
+      };
+    }
+    function loadExternal() {
+      const base = defaultExternal();
+      try {
+        if (typeof localStorage === 'undefined') return base;
+        const raw = localStorage.getItem(EXT_KEY);
+        if (!raw) return base;
+        const o = JSON.parse(raw);
+        return {
+          asrMode: o.asrMode === 'external' ? 'external' : 'host',
+          ttsMode: o.ttsMode === 'external' ? 'external' : 'host',
+          asr: { ...base.asr, ...(o.asr || {}) },
+          tts: { ...base.tts, ...(o.tts || {}) },
+        };
+      } catch (_e) { return base; }
+    }
+    function saveExternal(cfg) {
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem(EXT_KEY, JSON.stringify(cfg)); } catch (_e) {}
+    }
+    function externalEndpoint(url, suffix) {
+      const clean = String(url || '').trim().replace(/\/+$/, '');
+      if (!clean) throw new Error('未配置外部 API 接口地址（external API URL is empty）');
+      if (!/^https?:\/\//i.test(clean)) throw new Error('外部 API 接口地址需要以 http:// 或 https:// 开头');
+      if (clean.toLowerCase().endsWith(suffix.toLowerCase())) return clean;
+      return clean + suffix;
+    }
+    function splitForTts(text, max) {
+      const out = [];
+      let buf = '';
+      const push = () => { if (buf.trim()) out.push(buf.trim()); buf = ''; };
+      const paras = String(text || '').replace(/\r\n?/g, '\n').split(/\n+/);
+      for (const raw of paras) {
+        const para = raw.trim();
+        if (!para) continue;
+        if (para.length > max) {
+          push();
+          let rest = para;
+          while (rest.length > max) {
+            let cut = -1;
+            for (const ch of ['。', '！', '？', '.', '；', ';', '，', ',', ' ', '、']) {
+              const i = rest.lastIndexOf(ch, max - 1);
+              if (i > cut) cut = i;
+            }
+            if (cut < Math.floor(max * 0.5)) cut = max - 1;
+            out.push(rest.slice(0, cut + 1).trim());
+            rest = rest.slice(cut + 1).trim();
+          }
+          if (rest) out.push(rest);
+        } else if (buf.length + para.length + 1 > max) {
+          push();
+          buf = para;
+        } else {
+          buf = buf ? buf + '\n' + para : para;
+        }
+      }
+      push();
+      return out;
     }
 
     function rmsOf(block) {
@@ -224,6 +337,8 @@ window.__ModuleLoader__.load({
         noticeKey: null,
         selfTest: { phase: 'idle', text: '' },
         usage: { ttsChars: 0, ttsSegments: 0, asrSeconds: 0, asrCount: 0 },
+        speechApi: { phase: 'idle', providers: [], selection: null, error: '' },
+        external: loadExternal(),
       };
       const listeners = new Set();
 
@@ -235,6 +350,7 @@ window.__ModuleLoader__.load({
         getSnapshot() {
           return snapshot;
         },
+        _internal: { splitForTts, externalEndpoint, transcribeExternal },
         attachView,
         toggle: () => (snapshot.enabled ? disable() : void enable()),
         speakLast: () => { void speakLast(); },
@@ -245,6 +361,18 @@ window.__ModuleLoader__.load({
         },
         toggleBarge: () => publish({ bargeIn: !snapshot.bargeIn }),
         runSelfTest: () => { void runSelfTest(); },
+        openSpeechApi: () => { void refreshSpeechApi(); },
+        chooseSpeechApi: (providerId) => { void chooseSpeechApi(providerId); },
+        setExternalMode: (kind, mode) => {
+          const next = { ...snapshot.external, [kind + 'Mode']: mode === 'external' ? 'external' : 'host' };
+          saveExternal(next);
+          publish({ external: next });
+        },
+        updateExternal: (kind, field, value) => {
+          const next = { ...snapshot.external, [kind]: { ...snapshot.external[kind], [field]: String(value) } };
+          saveExternal(next);
+          publish({ external: next });
+        },
         dispose: () => {
           disable();
           if (selfTestAbort) selfTestAbort.abort();
@@ -380,10 +508,17 @@ window.__ModuleLoader__.load({
       let playCtx = null;
       let speakingSince = null;
       let vadCooldownUntil = 0;
+      const extAudioSources = new Set();
+
+      function stopExternalAudio() {
+        for (const src of Array.from(extAudioSources)) { try { src.stop(); } catch (_e) {} }
+        extAudioSources.clear();
+      }
 
       function stopPlaybackOnly() {
         if (readAbort) { readAbort.abort(); readAbort = null; }
         if (player) { player.close(); player = null; }
+        stopExternalAudio();
         speakingSince = null;
       }
 
@@ -413,6 +548,109 @@ window.__ModuleLoader__.load({
         await speak({ sessionId: attachedId || sessionId, messageId: id });
       }
 
+      function findMessageText(messageId) {
+        if (!ref) return '';
+        const entries = ref.binding.eventSource.getSnapshot().entries;
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const item = entries[i];
+          if (item.type !== 'event' || item.event.type !== 'assistant/message') continue;
+          const msg = item.event.data && item.event.data.message;
+          if (!msg || msg.id !== messageId) continue;
+          return (msg.content || []).filter((b) => b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n');
+        }
+        return '';
+      }
+
+      // External TTS: OpenAI-compatible /audio/speech, returns WAV; plays chunk by chunk through WebAudio.
+      async function speakTextExternal(text, token, abort) {
+        const cfg = snapshot.external.tts;
+        const url = externalEndpoint(cfg.url, '/audio/speech');
+        const chunks = splitForTts(text, 500);
+        if (chunks.length === 0) return;
+        if (!playCtx) ensurePlayCtx();
+        if (!playCtx) throw new Error('音频播放不可用（audio playback unavailable）');
+        if (playCtx.state === 'suspended') { try { await playCtx.resume(); } catch (_e) {} }
+        for (const chunk of chunks) {
+          if (token !== readToken || abort.signal.aborted) return;
+          bumpUsage({ ttsChars: chunk.length, ttsSegments: 1 });
+          const headers = { 'Content-Type': 'application/json' };
+          if (cfg.key && cfg.key.trim()) headers['Authorization'] = 'Bearer ' + cfg.key.trim();
+          const body = {
+            model: (cfg.model || '').trim() || 'tts-1',
+            input: chunk,
+            voice: (cfg.voice || '').trim() || 'alloy',
+            response_format: 'wav',
+          };
+          let res;
+          try {
+            res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: abort.signal });
+          } catch (err) {
+            if (abort.signal.aborted) return;
+            throw new Error('外部语音合成请求失败：' + errorText(err));
+          }
+          if (!res.ok) {
+            let detail = '';
+            try { detail = (await res.text()).slice(0, 160); } catch (_e) {}
+            throw new Error('外部语音合成 HTTP ' + res.status + (detail ? '：' + detail : ''));
+          }
+          const buf = await res.arrayBuffer();
+          if (token !== readToken || abort.signal.aborted) return;
+          let decoded;
+          try { decoded = await playCtx.decodeAudioData(buf.slice(0)); } catch (_e) {
+            throw new Error('外部语音合成返回的音频无法解码（需要 WAV 等浏览器支持的格式）');
+          }
+          if (token !== readToken || abort.signal.aborted) return;
+          await new Promise((resolve) => {
+            const src = playCtx.createBufferSource();
+            src.buffer = decoded;
+            src.connect(playCtx.destination);
+            extAudioSources.add(src);
+            let finished = false;
+            let onAbort = null;
+            const finish = () => {
+              if (finished) return;
+              finished = true;
+              extAudioSources.delete(src);
+              try { abort.signal.removeEventListener('abort', onAbort); } catch (_e) {}
+              resolve();
+            };
+            onAbort = () => { try { src.stop(); } catch (_e) {} finish(); };
+            src.addEventListener('ended', finish, { once: true });
+            abort.signal.addEventListener('abort', onAbort, { once: true });
+            src.start(0);
+            if (speakingSince === null) speakingSince = performance.now();
+          });
+        }
+      }
+
+      // External ASR: OpenAI-compatible /audio/transcriptions, multipart WAV upload.
+      async function transcribeExternal(wav, signal) {
+        const cfg = snapshot.external.asr;
+        const url = externalEndpoint(cfg.url, '/audio/transcriptions');
+        const form = new FormData();
+        form.append('file', new File([wav], 'audio.wav', { type: 'audio/wav' }));
+        const model = (cfg.model || '').trim();
+        if (model) form.append('model', model);
+        const headers = {};
+        const key = (cfg.key || '').trim();
+        if (key) headers['Authorization'] = 'Bearer ' + key;
+        let res;
+        try { res = await fetch(url, { method: 'POST', headers, body: form, signal }); }
+        catch (err) {
+          if (signal.aborted) throw err;
+          throw new Error('外部语音识别请求失败：' + errorText(err));
+        }
+        if (!res.ok) {
+          let detail = '';
+          try { detail = (await res.text()).slice(0, 160); } catch (_e) {}
+          throw new Error('外部语音识别 HTTP ' + res.status + (detail ? '：' + detail : ''));
+        }
+        let data;
+        try { data = await res.json(); } catch (_e) { throw new Error('外部语音识别返回的不是 JSON'); }
+        const value = data && typeof data.text === 'string' ? data.text : '';
+        return value.trim();
+      }
+
       async function speak(target) {
         if (!target || !target.messageId) return;
         ensurePlayCtx();
@@ -428,6 +666,14 @@ window.__ModuleLoader__.load({
         publish({ phase: 'speaking', notice: '' });
         let failure = '';
         try {
+          if (snapshot.external.ttsMode === 'external') {
+            const speechText = findMessageText(target.messageId);
+            if (!speechText || !speechText.trim()) {
+              failure = '__no_text__';
+            } else {
+              await speakTextExternal(speechText, token, abort);
+            }
+          } else {
           const planRes = await scope.remote.readAloud.plan(
             { sessionId: target.sessionId, messageId: target.messageId },
             abort.signal,
@@ -467,6 +713,7 @@ window.__ModuleLoader__.load({
                 if (token !== readToken) return;
               }
             }
+          }
           }
         } catch (err) {
           if (token !== readToken || abort.signal.aborted) return;
@@ -608,15 +855,21 @@ window.__ModuleLoader__.load({
         try {
           const wav = await toWav16k(samples, micSampleRate);
           if (token !== asrToken || !snapshot.enabled) return;
-          const res = await scope.remote.speech.transcribe(
-            { audioBase64: audioBase64(wav), language: 'auto' },
-            abort.signal,
-          );
-          if (token !== asrToken || !snapshot.enabled) return;
-          if (!res.ok) fail = errorText(res.error);
-          else {
-            text = String((res.value && res.value.text) || '').trim();
-            bumpUsage({ asrSeconds: Number(res.value && res.value.audioSeconds) || 0, asrCount: 1 });
+          if (snapshot.external.asrMode === 'external') {
+            text = await transcribeExternal(wav, abort.signal);
+            if (token !== asrToken || !snapshot.enabled) return;
+            if (text) bumpUsage({ asrSeconds: Math.max(0, (wav.byteLength - 44) / 32000), asrCount: 1 });
+          } else {
+            const res = await scope.remote.speech.transcribe(
+              { audioBase64: audioBase64(wav), language: 'auto' },
+              abort.signal,
+            );
+            if (token !== asrToken || !snapshot.enabled) return;
+            if (!res.ok) fail = errorText(res.error);
+            else {
+              text = String((res.value && res.value.text) || '').trim();
+              bumpUsage({ asrSeconds: Number(res.value && res.value.audioSeconds) || 0, asrCount: 1 });
+            }
           }
         } catch (err) {
           if (token !== asrToken || !snapshot.enabled) return;
@@ -793,6 +1046,44 @@ window.__ModuleLoader__.load({
         }
       }
 
+      // ---- Speech API interface selection (recognition provider) ----
+      async function refreshSpeechApi() {
+        publish({ speechApi: { ...snapshot.speechApi, phase: 'loading', error: '' } });
+        try {
+          const res = await scope.remote.speech.catalog();
+          if (res && res.ok === false) throw new Error(errorText(res.error));
+          const cat = res && res.value !== undefined ? res.value : res;
+          const providers = ((cat && cat.providers) || []).map((p) => ({
+            id: p.id,
+            name: p.name || p.id,
+            location: p.location || 'cloud',
+            phase: p.preparation && p.preparation.phase ? p.preparation.phase : 'ready',
+          }));
+          const selected = (cat && cat.selection && cat.selection.providerId) || null;
+          publish({ speechApi: { phase: 'ready', providers, selection: selected, error: '' } });
+        } catch (err) {
+          publish({ speechApi: { ...snapshot.speechApi, phase: 'error', error: errorText(err) } });
+        }
+      }
+
+      async function chooseSpeechApi(providerId) {
+        if (!providerId || snapshot.speechApi.phase === 'loading') return;
+        if (snapshot.external.asrMode !== 'host') {
+          const next = { ...snapshot.external, asrMode: 'host' };
+          saveExternal(next);
+          publish({ external: next });
+        }
+        publish({ speechApi: { ...snapshot.speechApi, phase: 'loading', error: '' } });
+        try {
+          const res = await scope.remote.speech.configure({ providerId });
+          if (res && res.ok === false) throw new Error(errorText(res.error));
+        } catch (err) {
+          publish({ speechApi: { ...snapshot.speechApi, phase: 'error', error: errorText(err) } });
+          return;
+        }
+        await refreshSpeechApi();
+      }
+
       // Expose translated self-test text formatter helper to component via values; store values on snapshot.
       return engine;
     }
@@ -803,10 +1094,17 @@ window.__ModuleLoader__.load({
       const getSnapshot = useCallback(() => engine.getSnapshot(), [engine]);
       const snap = useSyncExternalStore(subscribe, getSnapshot);
       const usage = snap.usage || { ttsChars: 0, ttsSegments: 0, asrSeconds: 0, asrCount: 0 };
+      const speechApi = snap.speechApi || { phase: 'idle', providers: [], selection: null, error: '' };
+      const ext = snap.external || defaultExternal();
+      const [settingsOpen, setSettingsOpen] = useState(false);
 
       useEffect(() => {
         engine.attachView(sessionId || null);
       }, [engine, sessionId]);
+
+      useEffect(() => {
+        if (settingsOpen) engine.openSpeechApi();
+      }, [engine, settingsOpen]);
 
       const enabled = snap.enabled;
       let phaseText = t('off');
@@ -867,6 +1165,35 @@ window.__ModuleLoader__.load({
         sub.push(h('div', { key: 'nt', style: { fontSize: 12, color: 'var(--dsw-alias-state-warn-primary)', wordBreak: 'break-word' } }, noticeText));
       }
 
+      const extField = (key, label, value, placeholder, password) => {
+        const dash = key.indexOf('-');
+        const kind = key.slice(0, dash);
+        const field = key.slice(dash + 1);
+        return h('label', { key: 'ext-' + key, style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 } },
+          h('span', { style: { flex: '0 0 70px', color: 'var(--dsw-alias-label-secondary)' } }, label),
+          h('input', {
+            type: password ? 'password' : 'text',
+            value: value || '',
+            placeholder: placeholder || '',
+            autoComplete: 'off',
+            'data-ext-field': key,
+            onChange: (e) => engine.updateExternal(kind, field, e.target.value),
+            style: { flex: 1, minWidth: 0, boxSizing: 'border-box', padding: '2px 6px', fontSize: 12, color: 'var(--dsw-alias-label-primary)', background: 'var(--dsw-alias-bg-base)', border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 4 },
+          }),
+        );
+      };
+
+      const gear = h('svg', {
+        viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true,
+        style: { display: 'block' },
+      },
+        h('circle', { cx: 12, cy: 12, r: 3, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8 }),
+        h('path', {
+          d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z',
+          fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round',
+        }),
+      );
+
       return h('div', {
         'data-voice-loop': '1',
         style: {
@@ -892,20 +1219,11 @@ window.__ModuleLoader__.load({
             onClick: () => engine.toggle(),
             style: mainBtnStyle,
           }, t(enabled ? 'stop' : 'start')),
-          h('span', {
-            'aria-hidden': true,
-            style: { width: 7, height: 7, borderRadius: '50%', background: dotColor, display: 'inline-block' },
-          }),
-          h('span', { style: { fontWeight: 500 } }, phaseText),
-          enabled && snap.phase !== 'recording' && snap.agentBusy && snap.phase !== 'speaking'
-            ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('agentBusy'))
-            : null,
-          enabled ? h('div', {
-            'aria-hidden': true,
-            style: { width: 40, height: 4, borderRadius: 2, background: 'var(--dsw-alias-bg-layer-2)', overflow: 'hidden' },
-          }, h('div', {
-            style: { width: `${Math.round(snap.level * 100)}%`, height: '100%', background: 'var(--dsw-alias-brand-primary)' },
-          })) : null,
+          h('button', {
+            type: 'button',
+            onClick: () => (snap.phase === 'speaking' ? engine.stopSpeaking() : engine.speakLast()),
+            style: btnBase,
+          }, t(snap.phase === 'speaking' ? 'stopSpeak' : 'read')),
           h('span', { style: { flex: 1 } }),
           h('span', {
             title: t('usageTip', {
@@ -916,14 +1234,105 @@ window.__ModuleLoader__.load({
             }),
             style: { whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', color: 'var(--dsw-alias-label-secondary)', fontSize: 12 },
           }, t('usage', { chars: usage.ttsChars.toLocaleString(), secs: usage.asrSeconds.toFixed(1) })),
+          h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } },
+            h('span', {
+              'aria-hidden': true,
+              style: { width: 7, height: 7, borderRadius: '50%', background: dotColor, display: 'inline-block' },
+            }),
+            h('span', { style: { fontWeight: 500 } }, phaseText),
+            enabled && snap.phase !== 'recording' && snap.agentBusy && snap.phase !== 'speaking'
+              ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('agentBusy'))
+              : null,
+            enabled ? h('div', {
+              'aria-hidden': true,
+              style: { width: 40, height: 4, borderRadius: 2, background: 'var(--dsw-alias-bg-layer-2)', overflow: 'hidden' },
+            }, h('div', {
+              style: { width: `${Math.round(snap.level * 100)}%`, height: '100%', background: 'var(--dsw-alias-brand-primary)' },
+            })) : null,
+          ),
           enabled ? h('button', {
             type: 'button',
             'aria-pressed': snap.bargeIn ? 'true' : 'false',
             style: { ...btnBase, opacity: snap.bargeIn ? 1 : 0.65 },
             onClick: () => engine.toggleBarge(),
           }, t(snap.bargeIn ? 'bargeOn' : 'bargeOff')) : null,
+          h('button', {
+            type: 'button',
+            'aria-label': t('settings'),
+            title: t('settings'),
+            'aria-expanded': settingsOpen ? 'true' : 'false',
+            onClick: () => setSettingsOpen((v) => !v),
+            style: { ...btnBase, padding: '1px 6px', display: 'inline-flex', alignItems: 'center' },
+          }, gear),
         ),
         enabled ? h('div', { style: { marginTop: 3, fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } }, t('hint')) : null,
+        settingsOpen ? h('div', { 'data-voice-loop-settings': '1', style: { marginTop: 6, paddingTop: 6, borderTop: '1px solid var(--dsw-alias-border-l1)' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 } },
+            h('span', { style: { fontWeight: 600 } }, t('settingsTitle')),
+            h('button', { type: 'button', onClick: () => setSettingsOpen(false), style: { ...btnBase, padding: '0 6px' } }, t('close')),
+          ),
+          h('div', { style: { fontWeight: 600, marginBottom: 2 } }, t('apiSection')),
+          h('div', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('apiAsr')),
+          speechApi.phase === 'loading' ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)' } }, t('apiLoading')) : null,
+          speechApi.phase === 'error' ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, t('apiFailed', { reason: speechApi.error })) : null,
+          speechApi.phase === 'ready' && speechApi.providers.length === 0 ? h('div', null, t('apiEmpty')) : null,
+          speechApi.phase === 'ready' ? speechApi.providers.map((p) => h('label', {
+            key: 'api-' + p.id,
+            style: { display: 'flex', alignItems: 'center', gap: 6, padding: '1px 0', cursor: 'pointer' },
+          },
+            h('input', {
+              type: 'radio',
+              name: 'voice-loop-asr',
+              checked: ext.asrMode !== 'external' && speechApi.selection === p.id,
+              onChange: () => engine.chooseSpeechApi(p.id),
+            }),
+            h('span', null, (p.name || p.id) + ' · ' + t(p.location === 'cloud' ? 'apiCloud' : 'apiLocal')),
+            p.phase !== 'ready' ? h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, ' (' + p.phase + ')') : null,
+          )) : null,
+          h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '1px 0', cursor: 'pointer' } },
+            h('input', {
+              type: 'radio',
+              name: 'voice-loop-asr',
+              checked: ext.asrMode === 'external',
+              onChange: () => engine.setExternalMode('asr', 'external'),
+            }),
+            h('span', null, t('apiExternal')),
+          ),
+          ext.asrMode === 'external' ? h('div', { style: { margin: '2px 0 4px 18px', display: 'flex', flexDirection: 'column', gap: 3 } },
+            extField('asr-url', t('extUrl'), ext.asr.url, 'https://api.openai.com/v1'),
+            extField('asr-key', t('extKey'), ext.asr.key, 'sk-…', true),
+            extField('asr-model', t('extModel'), ext.asr.model, 'whisper-1'),
+            h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('extAsrHint', { url: (ext.asr.url || 'https://api.example.com/v1').replace(/\/+$/, '') })),
+          ) : null,
+          h('div', { style: { marginTop: 6, color: 'var(--dsw-alias-label-secondary)' } }, t('apiTts')),
+          h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '1px 0', cursor: 'pointer' } },
+            h('input', {
+              type: 'radio',
+              name: 'voice-loop-tts',
+              checked: ext.ttsMode !== 'external',
+              onChange: () => engine.setExternalMode('tts', 'host'),
+            }),
+            h('span', null, t('apiTtsOnly')),
+          ),
+          h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, padding: '1px 0', cursor: 'pointer' } },
+            h('input', {
+              type: 'radio',
+              name: 'voice-loop-tts',
+              checked: ext.ttsMode === 'external',
+              onChange: () => engine.setExternalMode('tts', 'external'),
+            }),
+            h('span', null, t('apiExternal')),
+          ),
+          ext.ttsMode === 'external' ? h('div', { style: { margin: '2px 0 4px 18px', display: 'flex', flexDirection: 'column', gap: 3 } },
+            extField('tts-url', t('extUrl'), ext.tts.url, 'https://api.openai.com/v1'),
+            extField('tts-key', t('extKey'), ext.tts.key, 'sk-…', true),
+            extField('tts-model', t('extModel'), ext.tts.model, 'tts-1'),
+            extField('tts-voice', t('extVoice'), ext.tts.voice, 'alloy'),
+            h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('extTtsHint', { url: (ext.tts.url || 'https://api.example.com/v1').replace(/\/+$/, '') })),
+          ) : null,
+          h('div', { style: { marginTop: 2, color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('apiHint')),
+          h('div', { style: { marginTop: 2, color: 'var(--dsw-alias-label-secondary)', fontSize: 12 } }, t('extNote')),
+        ) : null,
         sub.length > 0 ? h('div', { style: { marginTop: 4, display: 'flex', flexDirection: 'column', gap: 2 } }, sub) : null,
       );
     }
