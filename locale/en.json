@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Voice loop",
-    "description": "Quasi-full-duplex voice conversation: auto-read new assistant replies, silence-detected auto-send of speech, and barge-in interruption while it speaks. Uses the enabled Read aloud and Voice input plugins and bills per character / audio hour. Headphones or echo cancellation are recommended."
+    "description": "Quasi-full-duplex voice conversation: auto-read new assistant replies, silence-detected auto-send of speech, and barge-in interruption while it speaks. The bar has a Read button, live voice usage, and a gear that opens settings to switch the speech API interface (each of recognition and synthesis also offers an external API interface). Uses the enabled Read aloud and Voice input plugins and bills per character / audio hour. Headphones or echo cancellation are recommended."
   }
 }
